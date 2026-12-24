@@ -14,6 +14,7 @@ img{width:100%;max-height:420px;object-fit:contain}
 input,textarea,button,select{font:inherit;font-size:16px;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text)}
 input,textarea,select{width:100%;margin:4px 0 10px}
 button{background:var(--accent);color:#fff;border:0}
+button:disabled{opacity:.5}
 #msg{min-height:1.4em}
 </style>
 </head>
@@ -74,12 +75,29 @@ function card(p){
   el("label", {textContent:"ハッシュタグ(空白で区切る・5個まで)"}, c);
   const tags = el("textarea", {rows:3, value:p.hashtags.map(t => "#" + t).join(" ")}, c);
   const info = el("p", {}, c);
+  if(p.scheduled_at) el("p", {textContent:"予約: " + new Date(p.scheduled_at).toLocaleString("ja-JP", {timeZone:"Asia/Tokyo"})}, c);
   const btn = el("button", {textContent:"修正して保存"}, c);
+  el("label", {textContent:"予約日時(日本時間)"}, el("p", {}, c));
+  const at = el("input", {type:"datetime-local"}, c);
+  const actions = [["approve","承認"],["schedule","承認して予約"],["hold","保留"],["reject","却下"]].map(([action, label]) => {
+    const b = el("button", {textContent:label}, c);
+    b.style.margin = "0 8px 8px 0";
+    b.onclick = async () => {
+      if(action === "schedule" && !at.value){ info.textContent = "予約日時を入れてください"; return; }
+      actions.forEach(x => x.disabled = true);
+      try {
+        const r = await fetchRpc({p_post:p.id, p_action:action, p_caption:cap.value, p_hashtags:parseTags(tags.value), p_at:action === "schedule" ? at.value + ":00+09:00" : null});
+        if(r) throw new Error(r);
+        await load(); say(label + "しました");
+      } catch(e){ info.textContent = e.message; count(); }
+    };
+    return b;
+  });
   const count = () => {
     const n = parseTags(tags.value).length;
     info.textContent = `ハッシュタグ ${n}/5個${n > 5 ? "（減らしてください）" : ""}`;
     btn.disabled = n > 5 || !cap.value.trim();
-    btn.style.opacity = btn.disabled ? .5 : 1;
+    actions.forEach(b => b.disabled = btn.disabled);
   };
   cap.oninput = tags.oninput = count;
   count();
@@ -93,11 +111,18 @@ function card(p){
     btn.disabled = false;
   };
 }
+// 成功なら空、失敗ならエラー文を返す
+async function fetchRpc(body){
+  const send = () => fetch(`${URL_}/rest/v1/rpc/ig_set_approval`, {method:"POST", headers:{apikey:KEY, Authorization:`Bearer ${session.access}`, "Content-Type":"application/json"}, body:JSON.stringify(body)});
+  let r = await send();
+  if(r.status === 401){ await auth("refresh_token", {refresh_token:session.refresh}); r = await send(); }
+  return r.ok ? "" : (await r.json().catch(() => ({}))).message || "操作に失敗しました";
+}
 async function load(){
   view(); if(!session) return;
   say("読み込み中…");
   try {
-    const rows = await api(`/rest/v1/ig_posts?select=id,caption,hashtags,ig_images(filename,storage_path,ig_categories(category_name))&approval_status=eq.${$("filter").value}&order=created_at.desc&limit=30`);
+    const rows = await api(`/rest/v1/ig_posts?select=id,caption,hashtags,scheduled_at,ig_images(filename,storage_path,ig_categories(category_name))&approval_status=eq.${$("filter").value}&order=created_at.desc&limit=30`);
     $("list").replaceChildren();
     rows.forEach(card);
     say(`${rows.length}件`);
