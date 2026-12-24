@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>投稿管理</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f5f2;--card:#fff;--text:#222;--line:#ccc;--accent:#2f6f5e}
+@media(prefers-color-scheme:dark){:root{--bg:#161616;--card:#222;--text:#eee;--line:#444;--accent:#4fa58c}}
+body{margin:0 auto;max-width:560px;padding:12px;background:var(--bg);color:var(--text);font-family:system-ui,sans-serif}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:16px}
+img{width:100%;max-height:420px;object-fit:contain}
+input,textarea,button,select{font:inherit;font-size:16px;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text)}
+input,textarea,select{width:100%;margin:4px 0 10px}
+button{background:var(--accent);color:#fff;border:0}
+#msg{min-height:1.4em}
+</style>
+</head>
+<body>
+<h1>投稿管理</h1>
+<p id="msg" role="status"></p>
+<div id="login" class="card" hidden>
+  <input id="email" type="email" placeholder="メールアドレス" autocomplete="username">
+  <input id="password" type="password" placeholder="パスワード" autocomplete="current-password">
+  <button id="loginBtn">ログイン</button>
+</div>
+<div id="app" hidden>
+  <select id="filter">
+    <option value="pending">承認待ち</option><option value="approved">承認済み</option>
+    <option value="held">保留</option><option value="rejected">却下</option>
+  </select>
+  <div id="list"></div>
+  <button id="reload">更新</button> <button id="logout">ログアウト</button>
+</div>
+<script>
+const URL_ = "https://sdgdgkolzvymvhtwccyh.supabase.co";
+const KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNkZ2Rna29senZ5bXZodHdjY3loIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NDI1OTkwMzEsImV4cCI6MjA1ODE3NTAzMX0.YFWg6dpsmC-msTlk9j4a8smc0TnZB2eI3l0HhF1GLH8";
+const $ = id => document.getElementById(id);
+let session = null;
+try { session = JSON.parse(localStorage.getItem("ig_session")); } catch {}
+const say = t => $("msg").textContent = t;
+function keep(s){ session = s; try { s ? localStorage.setItem("ig_session", JSON.stringify(s)) : localStorage.removeItem("ig_session"); } catch {} }
+function view(){ $("login").hidden = !!session; $("app").hidden = !session; }
+
+async function auth(type, body){
+  const r = await fetch(`${URL_}/auth/v1/token?grant_type=${type}`, {method:"POST", headers:{apikey:KEY,"Content-Type":"application/json"}, body:JSON.stringify(body)});
+  if(!r.ok) throw new Error("ログインできません。メールアドレスとパスワードを確認してください。");
+  const d = await r.json();
+  keep({access:d.access_token, refresh:d.refresh_token});
+}
+async function api(path, opt = {}, retry = true){
+  const r = await fetch(URL_ + path, {...opt, headers:{apikey:KEY, Authorization:`Bearer ${session.access}`, "Content-Type":"application/json", ...opt.headers}});
+  if(r.status === 401 && retry){
+    try { await auth("refresh_token", {refresh_token:session.refresh}); }
+    catch(e){ keep(null); view(); throw new Error("もう一度ログインしてください。"); }
+    return api(path, opt, false);
+  }
+  if(!r.ok) throw new Error(`エラー(${r.status})が発生しました。時間をおいて更新してください。`);
+  return r.json();
+}
+const parseTags = s => [...new Set(s.split(/[\s#＃,、]+/).filter(Boolean))];
+
+function el(tag, props = {}, parent){ const e = Object.assign(document.createElement(tag), props); parent?.append(e); return e; }
+
+function card(p){
+  const c = el("div", {className:"card"}, $("list"));
+  const img = el("img", {alt:p.ig_images.filename}, c);
+  api(`/storage/v1/object/sign/${p.ig_images.storage_path}`, {method:"POST", body:JSON.stringify({expiresIn:3600})})
+    .then(d => img.src = `${URL_}/storage/v1${d.signedURL}`).catch(() => img.alt = "写真を表示できません");
+  el("p", {textContent:`${p.ig_images.ig_categories?.category_name ?? "未分類"} / ${p.ig_images.filename}`}, c);
+  el("label", {textContent:"文章"}, c);
+  const cap = el("textarea", {rows:6, value:p.caption}, c);
+  el("label", {textContent:"ハッシュタグ(空白で区切る・5個まで)"}, c);
+  const tags = el("textarea", {rows:3, value:p.hashtags.map(t => "#" + t).join(" ")}, c);
+  const info = el("p", {}, c);
+  const btn = el("button", {textContent:"修正して保存"}, c);
+  const count = () => {
+    const n = parseTags(tags.value).length;
+    info.textContent = `ハッシュタグ ${n}/5個${n > 5 ? "（減らしてください）" : ""}`;
+    btn.disabled = n > 5 || !cap.value.trim();
+    btn.style.opacity = btn.disabled ? .5 : 1;
+  };
+  cap.oninput = tags.oninput = count;
+  count();
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      const rows = await api(`/rest/v1/ig_posts?id=eq.${p.id}`, {method:"PATCH", headers:{Prefer:"return=representation"}, body:JSON.stringify({caption:cap.value.trim(), hashtags:parseTags(tags.value)})});
+      if(!rows.length) throw new Error("保存できませんでした。権限を確認してください。");
+      info.textContent = "保存しました";
+    } catch(e){ info.textContent = e.message; }
+    btn.disabled = false;
+  };
+}
+async function load(){
+  view(); if(!session) return;
+  say("読み込み中…");
+  try {
+    const rows = await api(`/rest/v1/ig_posts?select=id,caption,hashtags,ig_images(filename,storage_path,ig_categories(category_name))&approval_status=eq.${$("filter").value}&order=created_at.desc&limit=30`);
+    $("list").replaceChildren();
+    rows.forEach(card);
+    say(`${rows.length}件`);
+  } catch(e){ say(e.message); }
+}
+$("loginBtn").onclick = async () => {
+  try { await auth("password", {email:$("email").value.trim(), password:$("password").value}); $("password").value = ""; load(); }
+  catch(e){ say(e.message); }
+};
+$("reload").onclick = $("filter").onchange = load;
+$("logout").onclick = () => { keep(null); $("list").replaceChildren(); say(""); view(); };
+load();
+</script>
+</body>
+</html>
